@@ -87,6 +87,17 @@ omarchy-shell io.github.livendie.g604-mapper toggle
 
 No network access, no root privileges, no sudoers rules and no PID files. The panel's install button runs `omarchy-pkg-add libratbag` in a visible terminal, where pacman asks for your password itself.
 
+## Where the 3D model comes from
+
+The schematic's shape is measured, not drawn by eye. The G604-only photos in [TechPowerUp's review](https://www.techpowerup.com/review/logitech-g604/3.html) (the left, right, front and back shots, plus the underside on the [feet page](https://www.techpowerup.com/review/logitech-g604/2.html)) were cut out against their white backgrounds and traced, then scaled to the review's caliper measurements: 129.6 mm long and 43.8 mm high.
+
+- **Height profile:** both side photos. They agree to about 1 mm.
+- **Footprint and thumb wing:** the underside, about 82 mm across.
+- **Wheel line:** the front photo.
+- **Cross-section:** the back photo gives its character: a steep left wall, a raised thumb rest, and a right side that overhangs its base.
+
+Only the resulting numbers live in `Geometry.js`; no photo is included.
+
 ## Tests
 
 ```bash

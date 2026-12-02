@@ -65,8 +65,9 @@ Item {
   // The top view leaves the left third to the thumb-pad inset; the side view
   // has the whole width and moves in closer, since the shell is narrow there.
   readonly property real padWidth: Math.round(root.width * 0.36)
-  // The shell is 260 units long and about 125 wide (88 high from the side).
-  readonly property real unitTop: Math.max(0.1, Math.min((root.width - root.padWidth - Commons.Style.space(16)) / 140,
+  // The shell is 260 units long and about 165 wide with the thumb wing (88
+  // high from the side).
+  readonly property real unitTop: Math.max(0.1, Math.min((root.width - root.padWidth - Commons.Style.space(12)) / 168,
                                                           (root.height - Commons.Style.space(36)) / 262))
   readonly property real unitSide: Math.max(0.1, Math.min((root.width - Commons.Style.space(24)) / 120,
                                                            (root.height - Commons.Style.space(36)) / 266))
