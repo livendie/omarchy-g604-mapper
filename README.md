@@ -2,7 +2,7 @@
 
 An Omarchy shell plugin for remapping every control on a **Logitech G604** from the bar. It writes straight into the mouse's onboard memory, so your layout follows the mouse over the Lightspeed receiver, over Bluetooth, and onto other computers, with nothing running in the background.
 
-- A schematic of the mouse plus a list of all 13 controls: left, right, wheel click, wheel tilt left and right, DPI up and down, and thumb keys G4–G9. Drag the schematic to turn the mouse from its top view to its left side, where the thumb keys sit as they do in your hand.
+- A schematic of the mouse plus a list of all 13 controls: left, right, wheel click, wheel tilt left and right, DPI up and down, and thumb keys G4–G9. The schematic is a 3D wireframe of the shell: drag it to rotate the mouse from its top view round to its left side, where the thumb keys sit as they do in your hand (drag up or down to tilt it). Let go and it springs to the nearer view.
 - Assign mouse buttons, key combos (presets, or record your own), media keys, DPI up/down/cycle/shift, profile switching, G-Shift, scroll directions, or turn a control off.
 - Edits are staged first and marked in the bar until you choose **Write to mouse**. **Revert** throws them away.
 - Switch between the five onboard profiles and pick the active DPI stage.
@@ -91,9 +91,10 @@ No network access, no root privileges, no sudoers rules and no PID files. The pa
 
 ```bash
 python3 -I tests/test_g604ctl.py
+node tests/test_js.cjs   # optional: needs Node.js
 ```
 
-These tests run the bridge against a fake `busctl` that serves a G604-shaped ratbagd, checking parsing, link detection, the exact write calls, and the rejection of malformed input.
+The Python tests run the bridge against a fake `busctl` that serves a G604-shaped ratbagd, checking parsing, link detection, the exact write calls, and the rejection of malformed input. The Node tests cover key-combo encoding, labels, and the 3D model's geometry and projection.
 
 ## Removal
 

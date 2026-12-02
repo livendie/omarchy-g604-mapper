@@ -58,7 +58,7 @@
   "view.top": "Top",
   "view.side": "Left side",
   "view.thumb": "Thumb",
-  "view.dragHint": "Drag to turn · V",
+  "view.dragHint": "Drag to rotate · V",
 
   "dpi.value": "%1 DPI",
   "dpi.hint": "Switch the mouse to this DPI stage",

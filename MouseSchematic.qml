@@ -1,15 +1,16 @@
 pragma ComponentBehavior: Bound
 import QtQuick
-import QtQuick.Shapes
 import qs.Commons as Commons
 import "Model.js" as Model
+import "Geometry.js" as Geo
 
-// Blueprint view of the G604 that can be rolled about its long axis: the top
-// view shows the shell's controls plus a thumb-pad inset, the left-side view
-// shows G4–G9 where they really sit. Drag across it to turn it, or use the
-// TOP / SIDE switch; it settles on whichever view is nearer. Every control is
-// a hit target; the selected one glows in the theme accent and staged edits
-// carry a dot.
+// A 3D wireframe of the G604 that turns about its long axis. Seen from above
+// its contour slices read as a topographic map of the shell; turned to the
+// left side, they stack into the profile and the thumb keys come round to
+// face you. Drag to turn it (and tilt it, vertically); it follows the pointer
+// one to one and springs to the nearer view when let go, carrying the flick.
+// Controls are crisp 2D hotspots pinned to their projected 3D positions, and
+// fade as they turn away.
 Item {
   id: root
 
@@ -31,65 +32,97 @@ Item {
   property int hoverIndex: -1
   readonly property var fonts: Commons.Style.font
 
-  // 0 is the top view, 180 the left side.
+  // ------------------------------------------------------------ camera
+
+  // 0 is the top view, 90 the left side. Pitch tilts it toward the viewer.
   property real yaw: 0
-  readonly property bool sideView: root.yaw >= 90
-  // 0..1 progress toward the side view, for the pad and layout to follow.
-  readonly property real turn: Math.max(0, Math.min(1, root.yaw / 180))
+  property real pitch: 0
+  property bool dragging: false
+  readonly property bool sideView: root.yaw >= 45
+  readonly property bool animate: Commons.Style.duration(100) > 0
+
+  Behavior on yaw {
+    enabled: !root.dragging && root.animate
+    SpringAnimation { spring: 3.4; damping: 0.32; epsilon: 0.02 }
+  }
+  Behavior on pitch {
+    enabled: !root.dragging && root.animate
+    SpringAnimation { spring: 3.4; damping: 0.36; epsilon: 0.02 }
+  }
 
   function showSide(side) {
-    yawRun.stop()
-    yawRun.to = side ? 180 : 0
-    yawRun.start()
+    root.yaw = side ? 90 : 0
+    root.pitch = 0
   }
   function toggleView() { root.showSide(!root.sideView) }
 
-  // A top-shell control can't be seen from the side; turn back for it.
-  onSelectedIndexChanged: if (root.sideView && Model.control(root.selectedIndex).zone !== "thumb") root.showSide(false)
 
-  NumberAnimation {
-    id: yawRun
-    target: root
-    property: "yaw"
-    duration: Commons.Style.duration(260)
-    easing.type: Easing.Bezier
-    easing.bezierCurve: Commons.Style.easeOut
+  // How far round to the side, eased, for the layout to follow continuously.
+  readonly property real turn: {
+    const t = Math.max(0, Math.min(1, root.yaw / 90))
+    return t * t * (3 - 2 * t)
+  }
+  // The top view leaves the left third to the thumb-pad inset; the side view
+  // has the whole width and moves in closer, since the shell is narrow there.
+  readonly property real padWidth: Math.round(root.width * 0.36)
+  readonly property real unitTop: Math.max(0.1, Math.min((root.width - root.padWidth - Commons.Style.space(16)) / 200,
+                                                          (root.height - Commons.Style.space(44)) / 260))
+  readonly property real unitSide: Math.max(0.1, Math.min((root.width - Commons.Style.space(24)) / 130,
+                                                           (root.height - Commons.Style.space(44)) / 270))
+  readonly property real unit: root.unitTop + (root.unitSide - root.unitTop) * root.turn
+  readonly property real pivotX: (root.padWidth + (root.width - root.padWidth) / 2) * (1 - root.turn) + (root.width / 2) * root.turn
+  readonly property real pivotY: root.height / 2 + Commons.Style.space(8)
+
+  readonly property var model: Geo.build()
+  readonly property var frame: root.computeFrame(root.yaw, root.pitch, root.unit, root.pivotX, root.pivotY)
+
+  function computeFrame(yaw, pitch, unit, pivotX, pivotY) {
+    const cam = Geo.camera(yaw, pitch, unit, pivotX, pivotY, Math.max(420, 3.2 * 260 * unit))
+    const m = root.model
+    const rings = []
+    for (let i = 0; i < m.rings.length; i++) rings.push(Geo.projectAll(m.rings[i].points, cam))
+    const meridians = []
+    for (let i = 0; i < m.meridians.length; i++) meridians.push(Geo.projectAll(m.meridians[i], cam))
+    const features = []
+    for (let i = 0; i < m.features.length; i++)
+      features.push({ index: m.features[i].index, closed: m.features[i].closed, points: Geo.projectAll(m.features[i].points, cam) })
+    const nodes = {}
+    for (let i = 0; i < m.nodes.length; i++) nodes[m.nodes[i].index] = Geo.project(m.nodes[i].point, cam)
+    const keys = {}
+    for (let i = 0; i < m.keys.length; i++) {
+      const k = m.keys[i]
+      const pts = Geo.projectAll(k.corners, cam)
+      let x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9
+      for (let c = 0; c < pts.length; c++) {
+        x0 = Math.min(x0, pts[c][0]); x1 = Math.max(x1, pts[c][0])
+        y0 = Math.min(y0, pts[c][1]); y1 = Math.max(y1, pts[c][1])
+      }
+      keys[k.index] = { points: pts, center: Geo.project(k.center, cam), x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+    }
+    return {
+      rings: rings, meridians: meridians, features: features, nodes: nodes, keys: keys,
+      top: Geo.facingTop(cam), side: Geo.facingSide(cam), depth: 130 * unit
+    }
   }
 
-  // The top view keeps the left third for the thumb-pad inset; turning to the
-  // side slides the shell to the middle as the inset fades.
-  readonly property real padWidth: Math.round(root.width * 0.36)
-  readonly property real stageX: Math.round(root.padWidth * (1 - root.turn))
-  readonly property real stageW: root.width - root.stageX
-  readonly property real unit: Math.min((root.stageW - Commons.Style.space(8)) / 200, (root.height - Commons.Style.space(28)) / 260)
-  readonly property real originX: (root.stageW - 200 * root.unit) / 2
-  readonly property real originY: (root.height - 260 * root.unit) / 2 + Commons.Style.space(6)
-
-  function px(x) { return root.originX + x * root.unit }
-  function py(y) { return root.originY + y * root.unit }
+  function rgba(c, a) {
+    return "rgba(" + Math.round(c.r * 255) + "," + Math.round(c.g * 255) + "," + Math.round(c.b * 255) + "," + Math.max(0, Math.min(1, a)).toFixed(3) + ")"
+  }
   function line(alpha) { return Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, alpha) }
   function glow(alpha) { return Qt.rgba(root.accent.r, root.accent.g, root.accent.b, alpha) }
   function isPending(index) { return root.pendingIndexes.indexOf(index) !== -1 }
-  function hot(index) { return root.selectedIndex === index || root.hoverIndex === index }
+  function fade(value, from, span) { return Math.max(0, Math.min(1, (value - from) / span)) }
 
-  // Hotspots on the top shell, in design units.
-  readonly property var topNodes: [
-    { index: 0, x: 70, y: 38 },
-    { index: 1, x: 136, y: 38 },
-    { index: 2, x: 100, y: 52 },
-    { index: 11, x: 84, y: 64 },
-    { index: 12, x: 116, y: 64 },
-    { index: 10, x: 45, y: 57 },
-    { index: 9, x: 45, y: 79 }
-  ]
-  // Thumb pad inset, as the keys sit on the mouse: G9 G8 G7 over G6 G5 G4.
-  readonly property var padRows: [[8, 7, 6], [5, 4, 3]]
-  // The same keys on the left side, front up: the upper row (G9 G8 G7) lies
-  // toward the top shell on the right.
-  readonly property var sideKeys: [
-    { index: 8, x: 112, y: 104 }, { index: 7, x: 115, y: 130 }, { index: 6, x: 116, y: 156 },
-    { index: 5, x: 88, y: 108 }, { index: 4, x: 90, y: 134 }, { index: 3, x: 91, y: 160 }
-  ]
+  onFrameChanged: shell.requestPaint()
+  onSelectedIndexChanged: {
+    shell.requestPaint()
+    // A top-shell control can't be seen from the side; turn back for it.
+    if (root.sideView && Model.control(root.selectedIndex).zone !== "thumb") root.showSide(false)
+  }
+  onHoverIndexChanged: shell.requestPaint()
+  onPendingIndexesChanged: shell.requestPaint()
+  onForegroundChanged: { shell.requestPaint(); grid.requestPaint() }
+  onAccentChanged: shell.requestPaint()
 
   // ------------------------------------------------------------ backdrop
 
@@ -101,17 +134,13 @@ Item {
       const ctx = getContext("2d")
       ctx.reset()
       const step = Math.max(8, Commons.Style.space(12))
-      ctx.fillStyle = root.line(0.16)
+      ctx.fillStyle = root.rgba(root.foreground, 0.16)
       for (let x = step / 2; x < width; x += step)
         for (let y = step / 2; y < height; y += step)
           ctx.fillRect(Math.round(x), Math.round(y), 1, 1)
     }
     onWidthChanged: requestPaint()
     onHeightChanged: requestPaint()
-    Connections {
-      target: root
-      function onForegroundChanged() { grid.requestPaint() }
-    }
   }
 
   // HUD corner brackets.
@@ -138,7 +167,97 @@ Item {
     }
   }
 
-  // Turning the view: drag anywhere that isn't a control.
+  // ------------------------------------------------------------ the shell
+
+  Canvas {
+    id: shell
+    anchors.fill: parent
+    renderStrategy: Canvas.Cooperative
+    onWidthChanged: requestPaint()
+    onHeightChanged: requestPaint()
+
+    function path(ctx, pts, closed) {
+      ctx.beginPath()
+      ctx.moveTo(pts[0][0], pts[0][1])
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1])
+      if (closed) ctx.closePath()
+    }
+    // Nearer lines draw brighter, so depth reads at a glance.
+    function depthAlpha(pts, depth) {
+      let z = 0
+      for (let i = 0; i < pts.length; i++) z += pts[i][2]
+      z /= Math.max(1, pts.length)
+      return 0.5 + 0.5 * Math.max(0, Math.min(1, (z + depth) / (2 * depth)))
+    }
+
+    onPaint: {
+      const ctx = getContext("2d")
+      ctx.reset()
+      const f = root.frame
+      if (!f || f.rings.length === 0) return
+      ctx.lineJoin = "round"
+      ctx.lineCap = "round"
+
+      // Silhouette fill, then the slices from the desk up.
+      ctx.fillStyle = root.rgba(root.foreground, 0.035 + 0.02 * f.side)
+      shell.path(ctx, f.rings[0], true)
+      ctx.fill()
+      for (let i = 0; i < f.rings.length; i++) {
+        const pts = f.rings[i]
+        const a = shell.depthAlpha(pts, f.depth)
+        ctx.lineWidth = i === 0 ? 1.4 : 1
+        ctx.strokeStyle = root.rgba(root.foreground, (i === 0 ? 0.6 : 0.1 + 0.16 * (i / f.rings.length)) * a)
+        shell.path(ctx, pts, true)
+        ctx.stroke()
+      }
+
+      // Meridians tie the slices into a surface.
+      ctx.lineWidth = 1
+      for (let i = 0; i < f.meridians.length; i++) {
+        const pts = f.meridians[i]
+        ctx.strokeStyle = root.rgba(root.foreground, 0.12 * shell.depthAlpha(pts, f.depth))
+        shell.path(ctx, pts, false)
+        ctx.stroke()
+      }
+
+      // Top-shell details: the wheel, DPI keys, button split, palm line.
+      const featureAlpha = 0.22 + 0.4 * f.top
+      for (let i = 0; i < f.features.length; i++) {
+        const feat = f.features[i]
+        const hot = feat.index >= 0 && (feat.index === root.selectedIndex || feat.index === root.hoverIndex)
+        const selected = feat.index >= 0 && feat.index === root.selectedIndex
+        shell.path(ctx, feat.points, feat.closed)
+        if (feat.closed && (selected || hot)) {
+          ctx.fillStyle = root.rgba(root.accent, selected ? 0.18 : 0.08)
+          ctx.fill()
+        }
+        ctx.lineWidth = hot ? 1.6 : 1.1
+        ctx.strokeStyle = hot ? root.rgba(root.accent, 0.95) : root.rgba(root.foreground, featureAlpha * (feat.closed ? 1.1 : 0.7))
+        ctx.stroke()
+      }
+
+      // Thumb keys on the left wall, in perspective.
+      const keyAlpha = 0.15 + 0.6 * f.side
+      for (let i = 0; i < Geo.SIDE_KEYS.length; i++) {
+        const idx = Geo.SIDE_KEYS[i].index
+        const key = f.keys[idx]
+        if (!key) continue
+        const selected = idx === root.selectedIndex
+        const hovered = idx === root.hoverIndex
+        shell.path(ctx, key.points, true)
+        ctx.fillStyle = selected ? root.rgba(root.accent, 0.12 + 0.16 * f.side)
+          : (hovered ? root.rgba(root.foreground, 0.08) : root.rgba(root.background, 0.55 * f.side))
+        ctx.fill()
+        ctx.lineWidth = selected ? 2 : 1
+        ctx.strokeStyle = selected ? root.rgba(root.accent, 0.4 + 0.6 * f.side)
+          : (hovered ? root.rgba(root.accent, 0.7) : root.rgba(root.foreground, keyAlpha))
+        ctx.stroke()
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ turning
+
   MouseArea {
     id: turner
     anchors.fill: parent
@@ -147,30 +266,298 @@ Item {
     acceptedButtons: Qt.LeftButton
     cursorShape: turner.pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
     property real startX: 0
+    property real startY: 0
     property real startYaw: 0
+    property real startPitch: 0
+    property real lastYaw: 0
+    property real lastTime: 0
+    property real velocity: 0   // degrees per millisecond
     property bool moved: false
+
     onPressed: function(mouse) {
-      yawRun.stop()
       turner.startX = mouse.x
-      turner.startYaw = root.yaw
+      turner.startY = mouse.y
+      turner.startYaw = Geo.rubber(root.yaw, 0, 90)
+      turner.startPitch = root.pitch
+      turner.lastYaw = root.yaw
+      turner.lastTime = Date.now()
+      turner.velocity = 0
       turner.moved = false
+      root.dragging = true
     }
     onPositionChanged: function(mouse) {
       if (!turner.pressed) return
       const dx = mouse.x - turner.startX
-      if (Math.abs(dx) > 3) turner.moved = true
+      const dy = mouse.y - turner.startY
+      if (Math.abs(dx) + Math.abs(dy) > 3) turner.moved = true
       const sign = Commons.I18n.rightToLeft ? -1 : 1
-      root.yaw = Math.max(0, Math.min(180, turner.startYaw + sign * dx * 180 / Math.max(1, root.width * 0.7)))
+      // A drag across about half the view turns it a quarter.
+      const perPixel = 90 / Math.max(60, root.width * 0.5)
+      root.yaw = Geo.rubber(turner.startYaw + sign * dx * perPixel, 0, 90)
+      root.pitch = Geo.rubber(turner.startPitch - dy * perPixel * 0.6, -28, 28)
+      const now = Date.now()
+      const dt = Math.max(1, now - turner.lastTime)
+      turner.velocity = turner.velocity * 0.6 + ((root.yaw - turner.lastYaw) / dt) * 0.4
+      turner.lastYaw = root.yaw
+      turner.lastTime = now
     }
-    onReleased: root.showSide(turner.moved ? root.yaw >= 90 : root.sideView)
-    onCanceled: root.showSide(root.sideView)
+    onReleased: {
+      root.dragging = false
+      if (!turner.moved) return
+      // Where the flick would carry it decides the view it settles on.
+      const stale = Date.now() - turner.lastTime > 80
+      const carried = root.yaw + (stale ? 0 : turner.velocity * 180)
+      root.showSide(carried >= 45)
+    }
+    onCanceled: {
+      root.dragging = false
+      root.showSide(root.sideView)
+    }
     onDoubleClicked: root.toggleView()
   }
 
-  // View label and switch.
+  // ------------------------------------------------------------ hotspots
+
+  Repeater {
+    model: Geo.TOP_NODES
+    delegate: Item {
+      id: node
+      required property var modelData
+      readonly property int buttonIndex: node.modelData.index
+      readonly property var at: root.frame.nodes[node.buttonIndex]
+      readonly property bool selected: root.selectedIndex === node.buttonIndex
+      readonly property bool hovered: root.hoverIndex === node.buttonIndex
+      readonly property int size: Math.max(7, Commons.Style.space(9))
+      width: Commons.Style.space(22)
+      height: Commons.Style.space(22)
+      x: Math.round(node.at[0] - width / 2)
+      y: Math.round(node.at[1] - height / 2)
+      z: node.selected ? 3 : 2
+      opacity: root.fade(root.frame.top, 0.2, 0.4)
+      visible: node.opacity > 0.01
+
+      Rectangle {
+        id: ping
+        anchors.centerIn: square
+        width: square.width
+        height: square.height
+        color: "transparent"
+        border.width: 1
+        border.color: root.accent
+        opacity: 0
+        visible: node.selected
+      }
+
+      Rectangle {
+        id: square
+        anchors.centerIn: parent
+        width: node.size
+        height: node.size
+        radius: Commons.Style.cornerRadius > 0 ? 2 : 0
+        color: node.selected ? root.accent : (node.hovered ? root.line(0.5) : root.background)
+        border.width: 1
+        border.color: node.selected || node.hovered ? root.accent : root.line(0.7)
+        Behavior on color { ColorAnimation { duration: Commons.Style.duration(140) } }
+      }
+
+      Rectangle {
+        visible: root.isPending(node.buttonIndex)
+        width: Math.max(4, Commons.Style.space(5))
+        height: width
+        radius: width / 2
+        color: root.accent
+        anchors.left: square.right
+        anchors.bottom: square.top
+        anchors.leftMargin: -1
+        anchors.bottomMargin: -1
+      }
+
+      ParallelAnimation {
+        id: pingRun
+        NumberAnimation { target: ping; property: "opacity"; from: 0.9; to: 0; duration: Commons.Style.duration(280); easing.type: Easing.OutCubic }
+        NumberAnimation { target: ping; property: "scale"; from: 1; to: 2.6; duration: Commons.Style.duration(280); easing.type: Easing.Bezier; easing.bezierCurve: Commons.Style.easeOut }
+      }
+      onSelectedChanged: if (node.selected) pingRun.restart()
+
+      MouseArea {
+        anchors.fill: parent
+        enabled: root.interactive && node.opacity > 0.5
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onEntered: root.hoverIndex = node.buttonIndex
+        onExited: if (root.hoverIndex === node.buttonIndex) root.hoverIndex = -1
+        onClicked: root.picked(node.buttonIndex)
+      }
+    }
+  }
+
+  // Thumb keys: labels and hit areas over the keycaps drawn in perspective.
+  Repeater {
+    model: Geo.SIDE_KEYS
+    delegate: Item {
+      id: sideKey
+      required property var modelData
+      readonly property int buttonIndex: sideKey.modelData.index
+      readonly property var at: root.frame.keys[sideKey.buttonIndex]
+      readonly property bool selected: root.selectedIndex === sideKey.buttonIndex
+      x: Math.round(sideKey.at.x)
+      y: Math.round(sideKey.at.y)
+      width: Math.max(1, Math.round(sideKey.at.w))
+      height: Math.max(1, Math.round(sideKey.at.h))
+      z: 2
+      opacity: root.fade(root.frame.side, 0.35, 0.4)
+      visible: sideKey.opacity > 0.01
+
+      Text {
+        anchors.centerIn: parent
+        textFormat: Text.PlainText
+        text: Model.control(sideKey.buttonIndex).code
+        color: sideKey.selected ? root.accent : root.foreground
+        font.family: root.fontFamily
+        font.pixelSize: Math.max(8, Math.min(root.fonts.caption, sideKey.height * 0.62))
+        font.bold: sideKey.selected
+      }
+
+      Rectangle {
+        visible: root.isPending(sideKey.buttonIndex)
+        width: Math.max(4, Commons.Style.space(5))
+        height: width
+        radius: width / 2
+        color: root.accent
+        anchors.right: parent.right
+        anchors.top: parent.top
+        anchors.margins: -Commons.Style.space(2)
+      }
+
+      MouseArea {
+        anchors.fill: parent
+        enabled: root.interactive && sideKey.opacity > 0.5
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onEntered: root.hoverIndex = sideKey.buttonIndex
+        onExited: if (root.hoverIndex === sideKey.buttonIndex) root.hoverIndex = -1
+        onClicked: root.picked(sideKey.buttonIndex)
+      }
+    }
+  }
+
+  // The selected top control's code, called out above it.
+  Rectangle {
+    id: tag
+    readonly property var at: root.frame.nodes[root.selectedIndex] || null
+    visible: tag.at !== null && tag.opacity > 0.01
+    opacity: root.fade(root.frame.top, 0.35, 0.35)
+    color: root.background
+    border.width: 1
+    border.color: root.accent
+    radius: Commons.Style.cornerRadius > 0 ? 2 : 0
+    width: tagText.implicitWidth + Commons.Style.space(10)
+    height: tagText.implicitHeight + Commons.Style.space(4)
+    x: tag.at ? Math.round(Math.max(0, Math.min(root.width - width, tag.at[0] - width / 2))) : 0
+    y: tag.at ? Math.round(Math.max(Commons.Style.space(20), tag.at[1] - height - Commons.Style.space(12))) : 0
+    z: 4
+    Text {
+      id: tagText
+      anchors.centerIn: parent
+      textFormat: Text.PlainText
+      text: Model.control(root.selectedIndex).code
+      color: root.accent
+      font.family: root.fontFamily
+      font.pixelSize: root.fonts.caption
+      font.bold: true
+      font.letterSpacing: 1.2
+    }
+  }
+
+  // ------------------------------------------------------------ thumb inset
+
+  // In the top view the thumb keys are edge-on, so an inset shows them; it
+  // fades as the wall turns into view.
+  Column {
+    id: pad
+    readonly property real gap: Commons.Style.space(4)
+    readonly property real keyW: Math.floor((root.padWidth - Commons.Style.space(14) - pad.gap * 2) / 3)
+    readonly property real keyH: Math.round(pad.keyW * 0.78)
+    x: Commons.Style.space(10)
+    y: Math.round(root.height * 0.58 - height / 2)
+    spacing: pad.gap
+    opacity: 1 - root.fade(root.yaw, 0, 35)
+    visible: pad.opacity > 0.01
+    z: 2
+
+    Text {
+      textFormat: Text.PlainText
+      text: root.thumbLabel
+      color: root.line(0.38)
+      font.family: root.fontFamily
+      font.pixelSize: root.fonts.caption
+      font.letterSpacing: 1.6
+    }
+
+    Repeater {
+      model: [[8, 7, 6], [5, 4, 3]]
+      delegate: Row {
+        id: padRow
+        required property var modelData
+        spacing: pad.gap
+        Repeater {
+          model: padRow.modelData
+          delegate: Rectangle {
+            id: key
+            required property var modelData
+            readonly property int buttonIndex: Number(key.modelData)
+            readonly property bool selected: root.selectedIndex === key.buttonIndex
+            readonly property bool hovered: root.hoverIndex === key.buttonIndex
+            width: pad.keyW
+            height: pad.keyH
+            radius: Commons.Style.cornerRadius > 0 ? Commons.Style.space(4) : 0
+            color: key.selected ? root.glow(0.18) : (key.hovered ? root.line(0.08) : root.line(0.03))
+            border.width: key.selected ? 2 : 1
+            border.color: key.selected ? root.accent : (key.hovered ? root.glow(0.7) : root.line(0.4))
+            Behavior on color { ColorAnimation { duration: Commons.Style.duration(140) } }
+
+            Text {
+              anchors.centerIn: parent
+              textFormat: Text.PlainText
+              text: Model.control(key.buttonIndex).code
+              color: key.selected ? root.accent : root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: root.fonts.bodySmall
+              font.bold: key.selected
+            }
+
+            Rectangle {
+              visible: root.isPending(key.buttonIndex)
+              width: Math.max(4, Commons.Style.space(5))
+              height: width
+              radius: width / 2
+              color: root.accent
+              anchors.right: parent.right
+              anchors.top: parent.top
+              anchors.margins: Commons.Style.space(3)
+            }
+
+            MouseArea {
+              anchors.fill: parent
+              enabled: root.interactive && pad.opacity > 0.5
+              hoverEnabled: true
+              cursorShape: Qt.PointingHandCursor
+              onEntered: root.hoverIndex = key.buttonIndex
+              onExited: if (root.hoverIndex === key.buttonIndex) root.hoverIndex = -1
+              onClicked: root.picked(key.buttonIndex)
+            }
+          }
+        }
+      }
+    }
+  }
+
+  // ------------------------------------------------------------ chrome
+
   Text {
     x: Commons.Style.space(14)
     y: Commons.Style.space(6)
+    z: 5
     textFormat: Text.PlainText
     text: "G604"
     color: root.line(0.38)
@@ -180,22 +567,19 @@ Item {
   }
 
   Row {
-    id: viewSwitch
     anchors.right: parent.right
     anchors.rightMargin: Commons.Style.space(12)
     y: Commons.Style.space(4)
     z: 5
-    spacing: 0
     Repeater {
       model: [false, true]
       delegate: Rectangle {
         id: seg
         required property var modelData
-        required property int index
         readonly property bool on: root.sideView === seg.modelData
         width: segText.implicitWidth + Commons.Style.space(12)
         height: segText.implicitHeight + Commons.Style.space(4)
-        color: seg.on ? root.glow(0.16) : (segMouse.containsMouse ? root.line(0.06) : "transparent")
+        color: seg.on ? root.glow(0.16) : (segMouse.containsMouse ? root.line(0.06) : root.background)
         border.width: 1
         border.color: seg.on ? root.accent : root.line(0.3)
         Text {
@@ -223,401 +607,16 @@ Item {
 
   Text {
     visible: root.dragHint !== ""
-    anchors.horizontalCenter: stage.horizontalCenter
+    anchors.horizontalCenter: parent.horizontalCenter
     anchors.bottom: parent.bottom
     anchors.bottomMargin: Commons.Style.space(5)
+    z: 5
     textFormat: Text.PlainText
     text: root.dragHint
-    color: root.line(turner.containsMouse ? 0.45 : 0.22)
+    color: root.line(turner.containsMouse && !turner.pressed ? 0.45 : 0.22)
     font.family: root.fontFamily
     font.pixelSize: root.fonts.caption
     font.letterSpacing: 1.2
     Behavior on color { ColorAnimation { duration: Commons.Style.duration(160) } }
-  }
-
-  // ------------------------------------------------------------ the stage
-
-  // Everything that turns. Rolling about the vertical axis reveals the left
-  // side as the top shell turns away; the side layer is pre-turned so it
-  // reads the right way round once it faces the viewer.
-  Item {
-    id: stage
-    x: root.stageX
-    width: root.stageW
-    height: root.height
-    transform: Rotation {
-      origin.x: stage.width / 2
-      origin.y: stage.height / 2
-      axis { x: 0; y: 1; z: 0 }
-      angle: Commons.I18n.rightToLeft ? -root.yaw : root.yaw
-    }
-
-    // ---------- top view ----------
-    Item {
-      id: topLayer
-      anchors.fill: parent
-      visible: !root.sideView
-
-      Shape {
-        x: root.originX
-        y: root.originY
-        width: 200
-        height: 260
-        scale: root.unit
-        transformOrigin: Item.TopLeft
-        preferredRendererType: Shape.CurveRenderer
-
-        ShapePath {
-          strokeColor: root.line(0.55)
-          strokeWidth: 1.2 / Math.max(0.1, root.unit)
-          fillColor: root.line(0.035)
-          joinStyle: ShapePath.RoundJoin
-          PathSvg {
-            path: "M 100 8 C 142 8 170 30 176 82 L 182 168 C 186 222 160 252 112 254 C 70 256 44 238 38 202 C 35 180 22 166 15 144 C 8 120 22 102 34 97 L 38 70 C 44 28 64 8 100 8 Z"
-          }
-        }
-        ShapePath {
-          strokeColor: root.line(0.32)
-          strokeWidth: 1 / Math.max(0.1, root.unit)
-          fillColor: "transparent"
-          PathSvg { path: "M 100 9 L 100 34 M 100 76 L 100 112 M 37 104 C 80 98 130 104 179 112 M 52 104 L 56 132" }
-        }
-        ShapePath {
-          strokeColor: root.hot(2) ? root.glow(0.9) : root.line(0.5)
-          strokeWidth: 1.2 / Math.max(0.1, root.unit)
-          fillColor: root.selectedIndex === 2 ? root.glow(0.14) : root.line(0.05)
-          PathSvg { path: "M 91 40 C 91 33 109 33 109 40 L 109 70 C 109 77 91 77 91 70 Z" }
-        }
-        ShapePath {
-          strokeColor: root.hot(10) ? root.glow(0.9) : root.line(0.45)
-          strokeWidth: 1 / Math.max(0.1, root.unit)
-          fillColor: root.selectedIndex === 10 ? root.glow(0.14) : "transparent"
-          PathSvg { path: "M 41 48 L 50 47 L 50 67 L 40 68 Z" }
-        }
-        ShapePath {
-          strokeColor: root.hot(9) ? root.glow(0.9) : root.line(0.45)
-          strokeWidth: 1 / Math.max(0.1, root.unit)
-          fillColor: root.selectedIndex === 9 ? root.glow(0.14) : "transparent"
-          PathSvg { path: "M 40 71 L 50 70 L 50 89 L 39 90 Z" }
-        }
-        // Where the thumb keys sit, seen edge-on from above.
-        ShapePath {
-          strokeColor: root.line(0.4)
-          strokeWidth: 1 / Math.max(0.1, root.unit)
-          fillColor: root.line(0.05)
-          PathSvg { path: "M 22 128 L 34 124 L 36 168 L 26 172 Z" }
-        }
-      }
-
-      Repeater {
-        model: root.topNodes
-        delegate: Item {
-          id: node
-          required property var modelData
-          readonly property int buttonIndex: node.modelData.index
-          readonly property bool selected: root.selectedIndex === node.buttonIndex
-          readonly property bool hovered: root.hoverIndex === node.buttonIndex
-          readonly property int size: Math.max(7, Commons.Style.space(9))
-          width: Commons.Style.space(22)
-          height: Commons.Style.space(22)
-          x: Math.round(root.px(node.modelData.x) - width / 2)
-          y: Math.round(root.py(node.modelData.y) - height / 2)
-          z: node.selected ? 3 : 2
-
-          Rectangle {
-            id: ping
-            anchors.centerIn: square
-            width: square.width
-            height: square.height
-            color: "transparent"
-            border.width: 1
-            border.color: root.accent
-            opacity: 0
-            visible: node.selected
-          }
-
-          Rectangle {
-            id: square
-            anchors.centerIn: parent
-            width: node.size
-            height: node.size
-            radius: Commons.Style.cornerRadius > 0 ? 2 : 0
-            color: node.selected ? root.accent : (node.hovered ? root.line(0.5) : root.background)
-            border.width: 1
-            border.color: node.selected || node.hovered ? root.accent : root.line(0.7)
-            Behavior on color { ColorAnimation { duration: Commons.Style.duration(140) } }
-          }
-
-          Rectangle {
-            visible: root.isPending(node.buttonIndex)
-            width: Math.max(4, Commons.Style.space(5))
-            height: width
-            radius: width / 2
-            color: root.accent
-            anchors.left: square.right
-            anchors.bottom: square.top
-            anchors.leftMargin: -1
-            anchors.bottomMargin: -1
-          }
-
-          ParallelAnimation {
-            id: pingRun
-            NumberAnimation { target: ping; property: "opacity"; from: 0.9; to: 0; duration: Commons.Style.duration(280); easing.type: Easing.OutCubic }
-            NumberAnimation { target: ping; property: "scale"; from: 1; to: 2.6; duration: Commons.Style.duration(280); easing.type: Easing.Bezier; easing.bezierCurve: Commons.Style.easeOut }
-          }
-          onSelectedChanged: if (node.selected) pingRun.restart()
-
-          MouseArea {
-            anchors.fill: parent
-            enabled: root.interactive
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onEntered: root.hoverIndex = node.buttonIndex
-            onExited: if (root.hoverIndex === node.buttonIndex) root.hoverIndex = -1
-            onClicked: root.picked(node.buttonIndex)
-          }
-        }
-      }
-
-      // The selected control's code, called out over the shell.
-      Rectangle {
-        id: tag
-        readonly property var target: {
-          for (let i = 0; i < root.topNodes.length; i++)
-            if (root.topNodes[i].index === root.selectedIndex) return root.topNodes[i]
-          return null
-        }
-        visible: tag.target !== null
-        color: root.background
-        border.width: 1
-        border.color: root.accent
-        radius: Commons.Style.cornerRadius > 0 ? 2 : 0
-        width: tagText.implicitWidth + Commons.Style.space(10)
-        height: tagText.implicitHeight + Commons.Style.space(4)
-        x: tag.target ? Math.round(Math.max(0, Math.min(stage.width - width, root.px(tag.target.x) - width / 2))) : 0
-        y: tag.target ? Math.round(Math.max(Commons.Style.space(20), root.py(tag.target.y) - height - Commons.Style.space(12))) : 0
-        z: 4
-        Text {
-          id: tagText
-          anchors.centerIn: parent
-          textFormat: Text.PlainText
-          text: Model.control(root.selectedIndex).code
-          color: root.accent
-          font.family: root.fontFamily
-          font.pixelSize: root.fonts.caption
-          font.bold: true
-          font.letterSpacing: 1.2
-        }
-      }
-    }
-
-    // ---------- left side ----------
-    Item {
-      id: sideLayer
-      anchors.fill: parent
-      visible: root.sideView
-      transform: Rotation {
-        origin.x: sideLayer.width / 2
-        axis { x: 0; y: 1; z: 0 }
-        angle: 180
-      }
-
-      Shape {
-        x: root.originX
-        y: root.originY
-        width: 200
-        height: 260
-        scale: root.unit
-        transformOrigin: Item.TopLeft
-        preferredRendererType: Shape.CurveRenderer
-
-        // Side profile, front up: flat base on the left, the top shell's
-        // hump on the right.
-        ShapePath {
-          strokeColor: root.line(0.55)
-          strokeWidth: 1.2 / Math.max(0.1, root.unit)
-          fillColor: root.line(0.035)
-          joinStyle: ShapePath.RoundJoin
-          PathSvg {
-            path: "M 70 10 C 96 8 118 22 126 48 C 136 84 152 120 154 166 C 156 214 132 246 84 252 C 72 253 64 248 64 238 L 64 24 C 64 15 66 10 70 10 Z"
-          }
-        }
-        // Where the top shell meets the side, the thumb groove, the feet.
-        ShapePath {
-          strokeColor: root.line(0.32)
-          strokeWidth: 1 / Math.max(0.1, root.unit)
-          fillColor: "transparent"
-          PathSvg { path: "M 108 20 C 128 60 136 120 134 200 M 76 84 C 70 120 70 170 78 196 M 64 40 L 58 40 M 64 220 L 58 220" }
-        }
-        // Thumb rest.
-        ShapePath {
-          strokeColor: root.line(0.22)
-          strokeWidth: 1 / Math.max(0.1, root.unit)
-          fillColor: root.line(0.04)
-          PathSvg { path: "M 78 92 C 96 88 126 92 130 104 L 132 176 C 124 186 96 188 80 182 Z" }
-        }
-        // Edge of the left click and the wheel, seen from the side.
-        ShapePath {
-          strokeColor: root.line(0.38)
-          strokeWidth: 1 / Math.max(0.1, root.unit)
-          fillColor: "transparent"
-          PathSvg { path: "M 98 14 C 112 22 120 40 122 60 M 112 30 L 126 30 L 128 52 L 116 54 Z" }
-        }
-      }
-
-      Repeater {
-        model: root.sideKeys
-        delegate: Rectangle {
-          id: sideKey
-          required property var modelData
-          readonly property int buttonIndex: sideKey.modelData.index
-          readonly property bool selected: root.selectedIndex === sideKey.buttonIndex
-          readonly property bool hovered: root.hoverIndex === sideKey.buttonIndex
-          width: Math.round(20 * root.unit)
-          height: Math.round(22 * root.unit)
-          x: Math.round(root.px(sideKey.modelData.x) - width / 2)
-          y: Math.round(root.py(sideKey.modelData.y) - height / 2)
-          radius: Commons.Style.cornerRadius > 0 ? Commons.Style.space(3) : 0
-          color: sideKey.selected ? root.glow(0.2) : (sideKey.hovered ? root.line(0.08) : root.background)
-          border.width: sideKey.selected ? 2 : 1
-          border.color: sideKey.selected ? root.accent : (sideKey.hovered ? root.glow(0.7) : root.line(0.5))
-          Behavior on color { ColorAnimation { duration: Commons.Style.duration(140) } }
-
-          Text {
-            anchors.centerIn: parent
-            textFormat: Text.PlainText
-            text: Model.control(sideKey.buttonIndex).code
-            color: sideKey.selected ? root.accent : root.foreground
-            font.family: root.fontFamily
-            font.pixelSize: root.fonts.caption
-            font.bold: sideKey.selected
-          }
-
-          Rectangle {
-            visible: root.isPending(sideKey.buttonIndex)
-            width: Math.max(4, Commons.Style.space(5))
-            height: width
-            radius: width / 2
-            color: root.accent
-            anchors.right: parent.right
-            anchors.top: parent.top
-            anchors.margins: Commons.Style.space(2)
-          }
-
-          MouseArea {
-            anchors.fill: parent
-            enabled: root.interactive
-            hoverEnabled: true
-            cursorShape: Qt.PointingHandCursor
-            onEntered: root.hoverIndex = sideKey.buttonIndex
-            onExited: if (root.hoverIndex === sideKey.buttonIndex) root.hoverIndex = -1
-            onClicked: root.picked(sideKey.buttonIndex)
-          }
-        }
-      }
-    }
-  }
-
-  // ------------------------------------------------------------ thumb inset
-
-  // Only in the top view: it fades as the side, where the keys really are,
-  // turns into view.
-  Item {
-    id: inset
-    anchors.fill: parent
-    opacity: 1 - Math.min(1, root.turn * 2)
-    visible: inset.opacity > 0
-
-    // Dashed lead from the pad to its place on the body.
-    Shape {
-      anchors.fill: parent
-      preferredRendererType: Shape.CurveRenderer
-      ShapePath {
-        strokeColor: root.line(0.3)
-        strokeWidth: 1
-        fillColor: "transparent"
-        strokeStyle: ShapePath.DashLine
-        dashPattern: [3, 3]
-        startX: root.padWidth - Commons.Style.space(2)
-        startY: pad.y + pad.height / 2
-        PathLine { x: root.stageX + root.px(14); y: root.py(148) }
-      }
-    }
-
-    Column {
-      id: pad
-      readonly property real gap: Commons.Style.space(4)
-      readonly property real keyW: Math.floor((root.padWidth - Commons.Style.space(14) - pad.gap * 2) / 3)
-      readonly property real keyH: Math.round(pad.keyW * 0.78)
-      x: Commons.Style.space(10)
-      y: Math.round(root.py(150) - height / 2)
-      spacing: pad.gap
-
-      Text {
-        textFormat: Text.PlainText
-        text: root.thumbLabel
-        color: root.line(0.38)
-        font.family: root.fontFamily
-        font.pixelSize: root.fonts.caption
-        font.letterSpacing: 1.6
-      }
-
-      Repeater {
-        model: root.padRows
-        delegate: Row {
-          id: padRow
-          required property var modelData
-          spacing: pad.gap
-          Repeater {
-            model: padRow.modelData
-            delegate: Rectangle {
-              id: key
-              required property var modelData
-              readonly property int buttonIndex: Number(key.modelData)
-              readonly property bool selected: root.selectedIndex === key.buttonIndex
-              readonly property bool hovered: root.hoverIndex === key.buttonIndex
-              width: pad.keyW
-              height: pad.keyH
-              radius: Commons.Style.cornerRadius > 0 ? Commons.Style.space(4) : 0
-              color: key.selected ? root.glow(0.18) : (key.hovered ? root.line(0.08) : root.line(0.03))
-              border.width: key.selected ? 2 : 1
-              border.color: key.selected ? root.accent : (key.hovered ? root.glow(0.7) : root.line(0.4))
-              Behavior on color { ColorAnimation { duration: Commons.Style.duration(140) } }
-
-              Text {
-                anchors.centerIn: parent
-                textFormat: Text.PlainText
-                text: Model.control(key.buttonIndex).code
-                color: key.selected ? root.accent : root.foreground
-                font.family: root.fontFamily
-                font.pixelSize: root.fonts.bodySmall
-                font.bold: key.selected
-              }
-
-              Rectangle {
-                visible: root.isPending(key.buttonIndex)
-                width: Math.max(4, Commons.Style.space(5))
-                height: width
-                radius: width / 2
-                color: root.accent
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.margins: Commons.Style.space(3)
-              }
-
-              MouseArea {
-                anchors.fill: parent
-                enabled: root.interactive && inset.opacity > 0.5
-                hoverEnabled: true
-                cursorShape: Qt.PointingHandCursor
-                onEntered: root.hoverIndex = key.buttonIndex
-                onExited: if (root.hoverIndex === key.buttonIndex) root.hoverIndex = -1
-                onClicked: root.picked(key.buttonIndex)
-              }
-            }
-          }
-        }
-      }
-    }
   }
 }
