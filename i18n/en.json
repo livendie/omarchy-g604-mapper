@@ -148,6 +148,7 @@
 
   "notice.reverted": "Edits discarded.",
   "notice.reconnected": "Mouse reconnected over %1.",
+  "notice.pendingDropped": "The mouse changed (now over %1), so unwritten edits were discarded. Nothing was written.",
   "notice.written": { "one": "Wrote %1 change to the mouse. It keeps it on any computer.", "other": "Wrote %1 changes to the mouse. It keeps them on any computer." },
   "notice.profileActive": "Profile %1 is now active.",
   "notice.dpiActive": "Switched to %1 DPI.",

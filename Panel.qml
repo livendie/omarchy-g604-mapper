@@ -985,7 +985,7 @@ Ui.Panel {
                 if (root.svc.noticeKey === "notice.written")
                   return strings.tn("notice.written", Number(root.svc.noticeArg)).arg(root.num(Number(root.svc.noticeArg)))
                 if (root.svc.noticeKey !== "") {
-                  const arg = root.svc.noticeKey === "notice.reconnected" ? root.linkText(root.svc.noticeArg)
+                  const arg = (root.svc.noticeKey === "notice.reconnected" || root.svc.noticeKey === "notice.pendingDropped") ? root.linkText(root.svc.noticeArg)
                     : (/^[0-9]+$/.test(root.svc.noticeArg) ? root.num(Number(root.svc.noticeArg)) : root.svc.noticeArg)
                   return root.fmt(root.svc.noticeKey, arg)
                 }

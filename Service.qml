@@ -56,8 +56,11 @@ Item {
   }
 
   // Staged edits: "<profile index>:<button index>" -> mapping. Reassigned
-  // whole so bindings notice.
+  // whole so bindings notice. They belong to one device (pendingDevice): they
+  // are dropped if the mouse ratbagd reports changes, and never written to
+  // another one.
   property var pending: ({})
+  property string pendingDevice: ""
   readonly property int pendingCount: Object.keys(root.pending).length
 
   property bool loading: false
@@ -126,17 +129,24 @@ Item {
     if (!p || !b || !mapping || root.writing) return
     const fitted = Model.fitMapping(mapping, b.actionTypes)
     const key = root.pendingKey(p.index, buttonIndex)
+    if (root.pendingCount > 0 && root.pendingDevice !== root.device.path) root.pending = ({})
     const next = Object.assign({}, root.pending)
     if (Model.sameMapping(fitted, b.mapping)) delete next[key]
     else next[key] = fitted
     root.pending = next
+    root.pendingDevice = Object.keys(next).length > 0 ? root.device.path : ""
     root.noticeKey = ""
   }
 
   function revert() {
     if (root.writing) return
-    root.pending = ({})
+    root.clearPending()
     root.notice("notice.reverted", "", false)
+  }
+
+  function clearPending() {
+    root.pending = ({})
+    root.pendingDevice = ""
   }
 
   function selectProfile(position) {
@@ -166,6 +176,12 @@ Item {
 
   function apply() {
     if (root.pendingCount === 0 || !root.device) return
+    // Edits staged for another device are never written here.
+    if (root.pendingDevice !== root.device.path) {
+      root.clearPending()
+      root.notice("notice.pendingDropped", root.device.connection, true)
+      return
+    }
     const changes = []
     const keys = Object.keys(root.pending)
     for (let i = 0; i < keys.length; i++) {
@@ -179,10 +195,12 @@ Item {
       const mapping = root.pending[keys[i]]
       changes.push({ path: button.path, type: mapping.type, value: mapping.value })
     }
-    if (changes.length === 0) { root.pending = ({}); return }
+    if (changes.length === 0) { root.clearPending(); return }
     actionProc.kind = "apply"
     actionProc.count = changes.length
-    root.run(["apply", root.device.path, JSON.stringify(changes)])
+    // g604ctl checks again that every button belongs to this device before
+    // it writes anything.
+    root.run(["apply", root.pendingDevice, JSON.stringify(changes)])
   }
 
   function activateProfile(position) {
@@ -231,8 +249,16 @@ Item {
     if (root.status !== "ok") { root.device = null; return }
     const next = Model.sanitizeDevice(reply.device)
     if (!next) { root.status = "error"; return }
-    if (root.lastDevicePath !== "" && next.path !== root.lastDevicePath)
-      root.notice("notice.reconnected", next.connection, false)
+    if (root.lastDevicePath !== "" && next.path !== root.lastDevicePath) {
+      // A different device (or the same mouse rejoining under a new one):
+      // staged edits can't be trusted to match it, so drop them and say so.
+      if (root.pendingCount > 0) {
+        root.clearPending()
+        root.notice("notice.pendingDropped", next.connection, true)
+      } else {
+        root.notice("notice.reconnected", next.connection, false)
+      }
+    }
     root.lastDevicePath = next.path
     if (!root.loadedOnce || root.device === null) {
       // Open on the profile the mouse is running.
@@ -289,7 +315,7 @@ Item {
         const reply = root.parse(text)
         if (reply && reply.ok) {
           if (actionProc.kind === "apply") {
-            root.pending = ({})
+            root.clearPending()
             root.notice("notice.written", actionProc.count, false)
           } else if (actionProc.kind === "profile") {
             root.notice("notice.profileActive", actionProc.count, false)

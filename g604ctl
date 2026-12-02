@@ -314,6 +314,36 @@ def commit(device):
         raise BusError("commit-failed", "the mouse rejected the write (code %d)" % result)
 
 
+def device_children(device):
+    """The profile, button and resolution paths ratbagd lists under a device."""
+    props = get_all(device, "Device")
+    profiles = path_list(props.get("Profiles"), MAX_PROFILES)
+    buttons, resolutions = set(), set()
+    for profile in profiles:
+        pprops = get_all(profile, "Profile")
+        buttons.update(path_list(pprops.get("Buttons"), MAX_BUTTONS))
+        resolutions.update(path_list(pprops.get("Resolutions"), MAX_RESOLUTIONS))
+    return {"profile": set(profiles), "button": buttons, "resolution": resolutions}
+
+
+def require_children(device, kind, paths):
+    """Refuse, before writing anything, if a target isn't part of `device`.
+
+    The panel keeps staged edits per device, but the mouse can change between
+    reading and writing (another G604, or the same one rejoining under a new
+    device). Committing to a device must only ever touch its own objects.
+    """
+    try:
+        children = device_children(device)
+    except BusError as err:
+        if err.status == "gone":
+            fail("target-changed", "the mouse is no longer connected; nothing was written")
+        raise
+    stray = [p for p in paths if p not in children[kind]]
+    if stray:
+        fail("target-changed", "the selected mouse changed; nothing was written")
+
+
 def cmd_apply(device, changes_json):
     device = checked_path(device, "device")
     if len(changes_json) > 32768:
@@ -329,6 +359,7 @@ def cmd_apply(device, changes_json):
         if not isinstance(change, dict):
             fail("invalid", "bad change", 2)
         planned.append((checked_path(change.get("path"), "button"), mapping_args(change)))
+    require_children(device, "button", [path for path, _ in planned])
     for path, args in planned:
         busctl(["set-property", BUS, path, BUS + ".Button", "Mapping"] + args, want_json=False)
     commit(device)
@@ -338,6 +369,7 @@ def cmd_apply(device, changes_json):
 def cmd_activate(device, target, kind):
     device = checked_path(device, "device")
     target = checked_path(target, kind)
+    require_children(device, kind, [target])
     interface = "Profile" if kind == "profile" else "Resolution"
     busctl(["call", BUS, target, BUS + "." + interface, "SetActive"])
     commit(device)

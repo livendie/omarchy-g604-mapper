@@ -136,7 +136,10 @@ class G604CtlTest(unittest.TestCase):
         code, reply = self.run_helper("apply", "/org/freedesktop/ratbag1/device/hidraw7", json.dumps(changes))
         self.assertEqual(code, 0, reply)
         self.assertTrue(reply["ok"])
-        calls = self.calls()
+        everything = self.calls()
+        first_write = next(i for i, c in enumerate(everything) if c[0] == "set-property")
+        self.assertTrue(any(c[-1].endswith(".Profile") for c in everything[:first_write]), "targets are checked before writing")
+        calls = everything[first_write:]
         self.assertEqual(calls[0][:5], ["set-property", "org.freedesktop.ratbag1", changes[0]["path"], "org.freedesktop.ratbag1.Button", "Mapping"])
         self.assertEqual(calls[0][5:], ["(uv)", "4", "a(uu)", "4", "1", "125", "1", "17", "2", "17", "2", "125"])
         self.assertEqual(calls[1][5:], ["(uv)", "1", "u", "4"])
@@ -158,12 +161,36 @@ class G604CtlTest(unittest.TestCase):
             self.assertEqual(reply["status"], "invalid")
         self.assertEqual(self.calls(), [])
 
+    def test_apply_refuses_buttons_of_another_device(self):
+        # A staged edit resolved against a different mouse must not be written.
+        changes = [{"path": "/org/freedesktop/ratbag1/button/hidraw9/p0/b4", "type": 1, "value": 4}]
+        code, reply = self.run_helper("apply", "/org/freedesktop/ratbag1/device/hidraw7", json.dumps(changes))
+        self.assertEqual(code, 0)
+        self.assertFalse(reply["ok"])
+        self.assertEqual(reply["status"], "target-changed")
+        self.assertFalse(any(c[0] == "set-property" or c[-1] == "Commit" for c in self.calls()))
+
+    def test_apply_refuses_mixed_targets(self):
+        changes = [
+            {"path": "/org/freedesktop/ratbag1/button/hidraw7/p0/b4", "type": 1, "value": 4},
+            {"path": "/org/freedesktop/ratbag1/button/hidraw7/p9/b4", "type": 1, "value": 4},
+        ]
+        _, reply = self.run_helper("apply", "/org/freedesktop/ratbag1/device/hidraw7", json.dumps(changes))
+        self.assertEqual(reply["status"], "target-changed")
+        self.assertFalse(any(c[0] == "set-property" for c in self.calls()))
+
+    def test_activate_refuses_profile_of_another_device(self):
+        _, reply = self.run_helper("activate-profile", "/org/freedesktop/ratbag1/device/hidraw7",
+                                   "/org/freedesktop/ratbag1/profile/hidraw9/p2")
+        self.assertEqual(reply["status"], "target-changed")
+        self.assertFalse(any(c[-1] in ("SetActive", "Commit") for c in self.calls()))
+
     def test_activate_profile(self):
         code, reply = self.run_helper("activate-profile", "/org/freedesktop/ratbag1/device/hidraw7",
                                       "/org/freedesktop/ratbag1/profile/hidraw7/p2")
         self.assertEqual(code, 0)
         self.assertTrue(reply["ok"])
-        self.assertEqual([c[-1] for c in self.calls()], ["SetActive", "Commit"])
+        self.assertEqual([c[-1] for c in self.calls() if c[-1] in ("SetActive", "Commit")], ["SetActive", "Commit"])
 
 
 if __name__ == "__main__":
