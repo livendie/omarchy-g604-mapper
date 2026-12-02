@@ -2,6 +2,13 @@
 
 An Omarchy shell plugin for remapping every control on a **Logitech G604** from the bar. It writes straight into the mouse's onboard memory, so your layout follows the mouse over the Lightspeed receiver, over Bluetooth, and onto other computers, with nothing running in the background.
 
+<p align="center">
+  <img src="preview.png" alt="The G604 Mapper panel: profile and DPI stages, a 3D schematic of the mouse, every control with its current action, and the action picker" width="520">
+  <img src="docs/rotate.gif" alt="The schematic turning from the top view to the left side, where the thumb keys come into view" width="300">
+</p>
+
+<p align="center"><sub>The panel in the Omarchy theme, and the schematic turning to show the thumb keys. It follows your theme's colours.</sub></p>
+
 - A schematic of the mouse plus a list of all 13 controls: left, right, wheel click, wheel tilt left and right, DPI up and down, and thumb keys G4–G9. The schematic is a 3D wireframe of the shell: drag it to rotate the mouse from its top view round to its left side, where the thumb keys sit as they do in your hand (drag up or down to tilt it). Let go and it springs to the nearer view.
 - Assign mouse buttons, key combos (presets, or record your own), media keys, DPI up/down/cycle/shift, profile switching, G-Shift, scroll directions, or turn a control off.
 - Edits are staged first and marked in the bar until you choose **Write to mouse**. **Revert** throws them away.
