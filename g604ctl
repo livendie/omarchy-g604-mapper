@@ -1,0 +1,372 @@
+#!/usr/bin/env python3
+"""g604ctl: a small bridge between the G604 Mapper shell plugin and ratbagd.
+
+It talks to libratbag's ratbagd (org.freedesktop.ratbag1) on the system bus
+through `busctl` and always answers with one JSON object on stdout. Nothing
+here runs a shell: every argument is validated and passed to busctl as an argv
+list. Only the Python standard library is used.
+
+Commands
+  probe                                   which G604 (if any) ratbagd sees
+  snapshot                                full state: profiles, buttons, DPI
+  apply <device> <changes-json>           write button mappings, then commit
+  activate-profile <device> <profile>     make an onboard profile active
+  activate-resolution <device> <res>      make a DPI stage active
+"""
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+
+BUS = "org.freedesktop.ratbag1"
+ROOT = "/org/freedesktop/ratbag1"
+
+# ratbagd builds its object paths with sd_bus_path_encode, so only [A-Za-z0-9_]
+# can appear in a segment.
+PATH_RE = re.compile(r"^/org/freedesktop/ratbag1/(device|profile|button|resolution)(/[A-Za-z0-9_]{1,96}){1,4}$")
+SYSNAME_RE = re.compile(r"^hidraw[0-9]{1,4}$")
+
+TYPE_NONE, TYPE_BUTTON, TYPE_SPECIAL, TYPE_KEY, TYPE_MACRO = 0, 1, 2, 3, 4
+MACRO_PRESS, MACRO_RELEASE, MACRO_WAIT = 1, 2, 3
+
+MAX_PROFILES = 8
+MAX_BUTTONS = 32
+MAX_RESOLUTIONS = 8
+MAX_CHANGES = 64
+MAX_MACRO_EVENTS = 64
+
+# USB receiver (Lightspeed) and Bluetooth product ids, per libratbag's
+# data/devices/logitech-g604.device.
+G604_IDS = ("046d:4085", "046d:b024")
+
+
+class BusError(Exception):
+    def __init__(self, status, message):
+        super().__init__(message)
+        self.status = status
+        self.message = message
+
+
+def emit(payload, code=0):
+    sys.stdout.write(json.dumps(payload, separators=(",", ":")))
+    sys.stdout.write("\n")
+    sys.stdout.flush()
+    sys.exit(code)
+
+
+def fail(status, message, code=0):
+    emit({"ok": False, "status": status, "error": str(message)[:300]}, code)
+
+
+def classify(stderr):
+    text = (stderr or "").strip()
+    lowered = text.lower()
+    if "was not provided by any .service files" in lowered or "name has no owner" in lowered \
+            or "not activatable" in lowered or "serviceunknown" in lowered \
+            or "unit ratbagd.service not found" in lowered:
+        return BusError("no-daemon", "ratbagd is not installed or not running")
+    if "access denied" in lowered or "permission" in lowered:
+        return BusError("denied", "ratbagd refused the request: " + text[:200])
+    if "unknown object" in lowered:
+        return BusError("gone", "the mouse went away while it was being read")
+    return BusError("error", text[:300] or "busctl failed")
+
+
+def busctl(args, timeout=10, want_json=True):
+    cmd = ["busctl", "--system", "--timeout=8"]
+    if want_json:
+        cmd.append("--json=short")
+    cmd.extend(args)
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, check=False)
+    except subprocess.TimeoutExpired:
+        raise BusError("timeout", "ratbagd did not answer in time")
+    if proc.returncode != 0:
+        raise classify(proc.stderr)
+    out = proc.stdout.strip()
+    if not want_json or not out:
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise BusError("error", "unreadable reply from busctl")
+
+
+def unwrap(value):
+    """busctl --json wraps every value as {"type": ..., "data": ...}."""
+    if isinstance(value, dict) and "data" in value and "type" in value:
+        return value["data"]
+    return value
+
+
+def get_all(path, interface):
+    reply = busctl(["call", BUS, path, "org.freedesktop.DBus.Properties", "GetAll", "s", BUS + "." + interface])
+    data = unwrap(reply)
+    if isinstance(data, list) and data:
+        data = data[0]
+    if not isinstance(data, dict):
+        return {}
+    return {key: unwrap(val) for key, val in data.items()}
+
+
+def as_int(value, default=0):
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return default
+
+
+def as_str(value, limit=120):
+    return str(value if value is not None else "")[:limit]
+
+
+def path_list(value, limit):
+    if not isinstance(value, list):
+        return []
+    return [p for p in value if isinstance(p, str) and PATH_RE.match(p)][:limit]
+
+
+def decode_mapping(raw):
+    # Mapping is (uv): [action-type, {"type": sig, "data": value}]
+    if not isinstance(raw, list) or len(raw) != 2:
+        return {"type": 1000, "value": 0}
+    kind = as_int(raw[0], 1000)
+    inner = unwrap(raw[1])
+    if kind == TYPE_MACRO:
+        events = []
+        if isinstance(inner, list):
+            for item in inner[:MAX_MACRO_EVENTS]:
+                if isinstance(item, list) and len(item) == 2:
+                    events.append([as_int(item[0]), as_int(item[1])])
+        return {"type": kind, "value": events}
+    return {"type": kind, "value": as_int(inner)}
+
+
+def sysname_of(device_path):
+    segment = device_path.rsplit("/", 1)[-1]
+    name = re.sub(r"_([0-9a-f]{2})", lambda m: chr(int(m.group(1), 16)), segment)
+    return name if SYSNAME_RE.match(name) else ""
+
+
+def connection_of(model, device_path):
+    model = model.lower()
+    if model.startswith("bluetooth:"):
+        return "bluetooth"
+    if model.startswith("usb:"):
+        return "receiver"
+    sysname = sysname_of(device_path)
+    if sysname:
+        try:
+            with open(os.path.join("/sys/class/hidraw", sysname, "device/uevent"), encoding="utf-8") as fh:
+                for line in fh.read(4096).splitlines():
+                    if line.startswith("HID_ID="):
+                        bus = line[7:11]
+                        if bus == "0005":
+                            return "bluetooth"
+                        if bus == "0003":
+                            return "receiver"
+        except OSError:
+            pass
+    return "unknown"
+
+
+def is_g604(name, model):
+    model = model.lower()
+    return "g604" in name.lower() or any(pid in model for pid in G604_IDS)
+
+
+def find_devices():
+    manager = get_all(ROOT, "Manager")
+    found = []
+    for path in path_list(manager.get("Devices"), 16):
+        try:
+            props = get_all(path, "Device")
+        except BusError as err:
+            if err.status == "gone":
+                continue
+            raise
+        name = as_str(props.get("Name")).strip()
+        model = as_str(props.get("Model"))
+        if not is_g604(name, model):
+            continue
+        found.append({
+            "path": path,
+            "name": name,
+            "model": model,
+            "firmware": as_str(props.get("FirmwareVersion"), 40),
+            "connection": connection_of(model, path),
+            "profilePaths": path_list(props.get("Profiles"), MAX_PROFILES),
+        })
+    # A plugged-in Lightspeed receiver keeps its G604 entry after the mouse
+    # switches to Bluetooth, but a Bluetooth entry only exists while that link
+    # is up. So when both are listed, the Bluetooth one is the live mouse.
+    found.sort(key=lambda d: 0 if d["connection"] == "bluetooth" else 1)
+    return manager, found
+
+
+def read_button(path):
+    props = get_all(path, "Button")
+    types = props.get("ActionTypes")
+    return {
+        "path": path,
+        "index": as_int(props.get("Index")),
+        "mapping": decode_mapping(props.get("Mapping")),
+        "actionTypes": [as_int(t) for t in types][:8] if isinstance(types, list) else [],
+    }
+
+
+def read_resolution(path):
+    props = get_all(path, "Resolution")
+    # Resolution is a variant: u, or (uu) for separate x/y.
+    value = unwrap(props.get("Resolution"))
+    dpi = as_int(value[0]) if isinstance(value, list) and value else as_int(value)
+    return {
+        "path": path,
+        "index": as_int(props.get("Index")),
+        "dpi": dpi,
+        "active": bool(props.get("IsActive")),
+        "default": bool(props.get("IsDefault")),
+        "disabled": bool(props.get("IsDisabled")),
+    }
+
+
+def read_profile(path, pool):
+    props = get_all(path, "Profile")
+    buttons = list(pool.map(read_button, path_list(props.get("Buttons"), MAX_BUTTONS)))
+    resolutions = list(pool.map(read_resolution, path_list(props.get("Resolutions"), MAX_RESOLUTIONS)))
+    buttons.sort(key=lambda b: b["index"])
+    resolutions.sort(key=lambda r: r["index"])
+    return {
+        "path": path,
+        "index": as_int(props.get("Index")),
+        "name": as_str(props.get("Name"), 60),
+        "active": bool(props.get("IsActive")),
+        "disabled": bool(props.get("Disabled")),
+        "dirty": bool(props.get("IsDirty")),
+        "reportRate": as_int(props.get("ReportRate")),
+        "buttons": buttons,
+        "resolutions": [r for r in resolutions if not r["disabled"]],
+    }
+
+
+def cmd_probe():
+    manager, devices = find_devices()
+    if not devices:
+        emit({"ok": True, "status": "no-device", "api": as_int(manager.get("APIVersion"))})
+    dev = dict(devices[0])
+    dev.pop("profilePaths", None)
+    emit({"ok": True, "status": "ok", "api": as_int(manager.get("APIVersion")), "device": dev})
+
+
+def cmd_snapshot():
+    manager, devices = find_devices()
+    if not devices:
+        emit({"ok": True, "status": "no-device", "api": as_int(manager.get("APIVersion"))})
+    dev = dict(devices[0])
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        profiles = [read_profile(p, pool) for p in dev.pop("profilePaths")]
+    profiles.sort(key=lambda p: p["index"])
+    dev["profiles"] = profiles
+    emit({"ok": True, "status": "ok", "api": as_int(manager.get("APIVersion")), "device": dev})
+
+
+def checked_path(value, kind):
+    if not isinstance(value, str) or not PATH_RE.match(value) or not value.startswith(ROOT + "/" + kind + "/"):
+        fail("invalid", "bad " + kind + " path", 2)
+    return value
+
+
+def checked_uint(value, high):
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0 or value > high:
+        fail("invalid", "value out of range", 2)
+    return value
+
+
+def mapping_args(change):
+    kind = checked_uint(change.get("type"), TYPE_MACRO)
+    value = change.get("value")
+    if kind == TYPE_NONE:
+        return ["(uv)", "0", "u", "0"]
+    if kind in (TYPE_BUTTON, TYPE_SPECIAL, TYPE_KEY):
+        return ["(uv)", str(kind), "u", str(checked_uint(value, 0xFFFFFFFF))]
+    if not isinstance(value, list) or not value or len(value) > MAX_MACRO_EVENTS:
+        fail("invalid", "bad macro", 2)
+    flat = []
+    for event in value:
+        if not isinstance(event, list) or len(event) != 2:
+            fail("invalid", "bad macro event", 2)
+        etype = checked_uint(event[0], MACRO_WAIT)
+        if etype == 0:
+            fail("invalid", "bad macro event", 2)
+        flat.extend([str(etype), str(checked_uint(event[1], 0xFFFF))])
+    return ["(uv)", str(TYPE_MACRO), "a(uu)", str(len(value))] + flat
+
+
+def commit(device):
+    reply = busctl(["call", BUS, device, BUS + ".Device", "Commit"], timeout=30)
+    data = unwrap(reply)
+    result = as_int(data[0] if isinstance(data, list) and data else data)
+    if result != 0:
+        raise BusError("commit-failed", "the mouse rejected the write (code %d)" % result)
+
+
+def cmd_apply(device, changes_json):
+    device = checked_path(device, "device")
+    if len(changes_json) > 32768:
+        fail("invalid", "change list too large", 2)
+    try:
+        changes = json.loads(changes_json)
+    except ValueError:
+        fail("invalid", "change list is not JSON", 2)
+    if not isinstance(changes, list) or not changes or len(changes) > MAX_CHANGES:
+        fail("invalid", "bad change list", 2)
+    planned = []
+    for change in changes:
+        if not isinstance(change, dict):
+            fail("invalid", "bad change", 2)
+        planned.append((checked_path(change.get("path"), "button"), mapping_args(change)))
+    for path, args in planned:
+        busctl(["set-property", BUS, path, BUS + ".Button", "Mapping"] + args, want_json=False)
+    commit(device)
+    emit({"ok": True, "status": "ok", "written": len(planned)})
+
+
+def cmd_activate(device, target, kind):
+    device = checked_path(device, "device")
+    target = checked_path(target, kind)
+    interface = "Profile" if kind == "profile" else "Resolution"
+    busctl(["call", BUS, target, BUS + "." + interface, "SetActive"])
+    commit(device)
+    emit({"ok": True, "status": "ok"})
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        sys.stdout.write(__doc__)
+        return
+    if not shutil.which("busctl"):
+        fail("no-busctl", "busctl (systemd) is not available")
+    command, args = argv[0], argv[1:]
+    try:
+        if command == "probe" and not args:
+            cmd_probe()
+        elif command == "snapshot" and not args:
+            cmd_snapshot()
+        elif command == "apply" and len(args) == 2:
+            cmd_apply(args[0], args[1])
+        elif command == "activate-profile" and len(args) == 2:
+            cmd_activate(args[0], args[1], "profile")
+        elif command == "activate-resolution" and len(args) == 2:
+            cmd_activate(args[0], args[1], "resolution")
+        else:
+            fail("invalid", "unknown command or wrong arguments", 2)
+    except BusError as err:
+        fail(err.status, err.message)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
