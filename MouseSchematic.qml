@@ -43,11 +43,11 @@ Item {
 
   Behavior on yaw {
     enabled: !root.dragging && root.animate
-    SpringAnimation { spring: 3.4; damping: 0.32; epsilon: 0.02 }
+    SpringAnimation { spring: 2.8; damping: 0.34; epsilon: 0.02 }
   }
   Behavior on pitch {
     enabled: !root.dragging && root.animate
-    SpringAnimation { spring: 3.4; damping: 0.36; epsilon: 0.02 }
+    SpringAnimation { spring: 2.8; damping: 0.38; epsilon: 0.02 }
   }
 
   function showSide(side) {
@@ -65,10 +65,11 @@ Item {
   // The top view leaves the left third to the thumb-pad inset; the side view
   // has the whole width and moves in closer, since the shell is narrow there.
   readonly property real padWidth: Math.round(root.width * 0.36)
-  readonly property real unitTop: Math.max(0.1, Math.min((root.width - root.padWidth - Commons.Style.space(16)) / 200,
-                                                          (root.height - Commons.Style.space(44)) / 260))
-  readonly property real unitSide: Math.max(0.1, Math.min((root.width - Commons.Style.space(24)) / 130,
-                                                           (root.height - Commons.Style.space(44)) / 270))
+  // The shell is 260 units long and about 125 wide (88 high from the side).
+  readonly property real unitTop: Math.max(0.1, Math.min((root.width - root.padWidth - Commons.Style.space(16)) / 140,
+                                                          (root.height - Commons.Style.space(36)) / 262))
+  readonly property real unitSide: Math.max(0.1, Math.min((root.width - Commons.Style.space(24)) / 120,
+                                                           (root.height - Commons.Style.space(36)) / 266))
   readonly property real unit: root.unitTop + (root.unitSide - root.unitTop) * root.turn
   readonly property real pivotX: (root.padWidth + (root.width - root.padWidth) / 2) * (1 - root.turn) + (root.width / 2) * root.turn
   readonly property real pivotY: root.height / 2 + Commons.Style.space(8)

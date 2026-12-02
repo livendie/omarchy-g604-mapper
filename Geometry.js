@@ -1,204 +1,232 @@
 .pragma library
 
-// A wireframe model of the G604's shell for the rotating schematic, in design
-// units: x runs left to right across the top view (0..200), y front to back
-// (0..260), z is height above the desk (0..H). The shell is built from
-// contour slices of the top outline, each shrunk toward the hump and lifted
-// to its height, so seen from above it reads as a topographic map and seen
-// from the side the slices stack into the profile.
+// A wireframe model of the Logitech G604's shell for the rotating schematic.
+//
+// Units are half millimetres: x runs left to right across the top view, y
+// front (0) to back (260 = 130 mm), z is height above the desk (88 = 44 mm).
+// Proportions follow the published size (130 x 80 x 45 mm) and caliper
+// measurements (front width 57.7 mm, back 60.8 mm, front height 9 mm, peak
+// 43.8 mm about 60% back). This is an original schematic built from those
+// numbers, not a copy of any artwork.
+//
+// The shell is lofted from cross-sections along its length: a steep left wall
+// that carries the thumb keys, a top that rolls off to the right, a thumb-rest
+// wing flaring from the base on the left and a smaller one on the right. The
+// drawing is made of horizontal contour slices and cross-section ribs.
 
-var H = 92
-var CENTER = { x: 102, y: 158 }
-// Slice at height z is the outline scaled by sqrt(1 - SHRINK * (z/H)^2).
-var SHRINK = 0.85
+var LENGTH = 260
+var H = 88
+// The crown runs along x = CX; the camera turns about x = MODEL_X.
+var CX = 98
+var MODEL_X = 92
 var LEVELS = 9
-var MERIDIANS = 18
 
-var OUTLINE = "M 100 8 C 142 8 170 30 176 82 L 182 168 C 186 222 160 252 112 254 C 70 256 44 238 38 202 C 35 180 22 166 15 144 C 8 120 22 102 34 97 L 38 70 C 44 28 64 8 100 8 Z"
+// Top height along the body.
+var HEIGHT = [[0, 18], [10, 30], [28, 47], [55, 62], [90, 74], [125, 82], [155, 87], [175, 88],
+              [198, 84], [218, 74], [234, 58], [247, 38], [255, 20], [260, 6]]
+// Half widths at the base, right and left of the crown (without the wings).
+// Widest points: 57.7 mm at the front, 60.8 mm at the back, a broad round
+// nose and tail.
+var WIDTH_R = [[0, 0], [2, 30], [6, 43], [14, 51], [32, 56], [80, 58], [140, 59], [185, 61],
+               [212, 60], [232, 56], [246, 48], [254, 37], [258, 24], [260, 0]]
+var WIDTH_L = [[0, 0], [2, 28], [6, 41], [14, 49], [32, 54], [80, 55], [140, 55], [185, 57],
+               [212, 56], [232, 52], [246, 45], [254, 34], [258, 22], [260, 0]]
+// Base flares: the thumb rest on the left, the ring-finger rest on the right.
+// Small: the widest point is only about 61 mm.
+var WING_L = [[86, 0], [110, 5], [145, 8], [180, 8], [205, 5], [226, 0]]
+var WING_R = [[115, 0], [150, 3], [195, 4], [222, 0]]
+// Cross-section roundness: the left wall is boxy, the right rolls off.
+var ROUND_L = 3.0
+var ROUND_R = 1.9
 
-// Flat details on the top shell, draped onto the surface when built.
-var FEATURES = [
-  { id: "wheel", index: 2, closed: true, d: "M 91 40 C 91 33 109 33 109 40 L 109 70 C 109 77 91 77 91 70 Z" },
-  { id: "dpiUp", index: 10, closed: true, d: "M 41 48 L 50 47 L 50 67 L 40 68 Z" },
-  { id: "dpiDown", index: 9, closed: true, d: "M 40 71 L 50 70 L 50 89 L 39 90 Z" },
-  { id: "split", index: -1, closed: false, d: "M 100 9 L 100 34" },
-  { id: "split2", index: -1, closed: false, d: "M 100 76 L 100 112" },
-  { id: "palm", index: -1, closed: false, d: "M 37 104 C 80 98 130 104 179 112" }
-]
-
-// Hotspots on the top shell (x, y), lifted onto the surface when built.
+// Hotspots on the top shell. x is relative to the crown, or to the left edge
+// for the DPI keys ("edge"); filled in by build().
 var TOP_NODES = [
-  { index: 0, x: 70, y: 38 },
-  { index: 1, x: 136, y: 38 },
-  { index: 2, x: 100, y: 52 },
-  { index: 11, x: 84, y: 64 },
-  { index: 12, x: 116, y: 64 },
-  { index: 10, x: 45, y: 57 },
-  { index: 9, x: 45, y: 79 }
+  { index: 0, dx: -30, y: 52 },
+  { index: 1, dx: 30, y: 52 },
+  { index: 2, dx: 0, y: 37 },
+  { index: 11, dx: -13, y: 37 },
+  { index: 12, dx: 13, y: 37 },
+  { index: 10, edge: 8, y: 36 },
+  { index: 9, edge: 8, y: 60 }
 ]
 
-// Thumb keys on the left wall: y along the body, z height. The upper row
-// (G9 G8 G7) sits nearer the top shell, front to back.
+// Thumb keys on the left wall: y along the body, z height (21–36 mm up,
+// 28–74% back). The upper row (G9 G8 G7) runs front to back.
 var SIDE_KEYS = [
-  { index: 8, y: 110, z: 31 }, { index: 7, y: 135, z: 32 }, { index: 6, y: 160, z: 31 },
-  { index: 5, y: 112, z: 15 }, { index: 4, y: 137, z: 16 }, { index: 3, y: 162, z: 15 }
+  { index: 8, y: 96, z: 58 }, { index: 7, y: 133, z: 59 }, { index: 6, y: 170, z: 58 },
+  { index: 5, y: 97, z: 43 }, { index: 4, y: 134, z: 44 }, { index: 3, y: 171, z: 43 }
 ]
-var KEY_LENGTH = 21
-var KEY_HEIGHT = 12
+var KEY_LENGTH = 34
+var KEY_HEIGHT = 13
 
-function cubic(p0, p1, p2, p3, t) {
-  var u = 1 - t
-  return [
-    u * u * u * p0[0] + 3 * u * u * t * p1[0] + 3 * u * t * t * p2[0] + t * t * t * p3[0],
-    u * u * u * p0[1] + 3 * u * u * t * p1[1] + 3 * u * t * t * p2[1] + t * t * t * p3[1]
-  ]
-}
-
-// Points along an absolute M/L/C/Z path. `steps` subdivides each segment.
-function samplePath(d, steps) {
-  var tokens = String(d).match(/[MLCZ]|-?\d*\.?\d+/g) || []
-  var points = []
-  var at = [0, 0]
-  var start = [0, 0]
-  var i = 0
-  function num() { return Number(tokens[i++]) }
-  while (i < tokens.length) {
-    var cmd = tokens[i++]
-    if (cmd === "M") {
-      at = [num(), num()]
-      start = at
-      points.push(at)
-    } else if (cmd === "L") {
-      var to = [num(), num()]
-      for (var s = 1; s <= steps; s++)
-        points.push([at[0] + (to[0] - at[0]) * s / steps, at[1] + (to[1] - at[1]) * s / steps])
-      at = to
-    } else if (cmd === "C") {
-      var c1 = [num(), num()], c2 = [num(), num()], end = [num(), num()]
-      for (var k = 1; k <= steps; k++) points.push(cubic(at, c1, c2, end, k / steps))
-      at = end
-    } else if (cmd === "Z") {
-      if (Math.abs(at[0] - start[0]) > 0.01 || Math.abs(at[1] - start[1]) > 0.01) points.push(start)
-      at = start
-    }
-  }
-  // Drop a closing duplicate of the first point.
+// Smooth interpolation through control points (Catmull–Rom, clamped ends).
+function curve(points, t) {
   var n = points.length
-  if (n > 1 && Math.abs(points[0][0] - points[n - 1][0]) < 0.01 && Math.abs(points[0][1] - points[n - 1][1]) < 0.01) points.pop()
-  return points
+  if (t <= points[0][0]) return points[0][1]
+  if (t >= points[n - 1][0]) return points[n - 1][1]
+  var i = 0
+  while (i < n - 2 && t > points[i + 1][0]) i++
+  var p0 = points[Math.max(0, i - 1)], p1 = points[i], p2 = points[i + 1], p3 = points[Math.min(n - 1, i + 2)]
+  var u = (t - p1[0]) / (p2[0] - p1[0])
+  var m1 = (p2[1] - p0[1]) / Math.max(1e-6, p2[0] - p0[0]) * (p2[0] - p1[0])
+  var m2 = (p3[1] - p1[1]) / Math.max(1e-6, p3[0] - p1[0]) * (p2[0] - p1[0])
+  var u2 = u * u, u3 = u2 * u
+  var v = (2 * u3 - 3 * u2 + 1) * p1[1] + (u3 - 2 * u2 + u) * m1 + (-2 * u3 + 3 * u2) * p2[1] + (u3 - u2) * m2
+  return Math.max(0, v)
 }
 
-function sliceFactor(z) {
-  var r = z / H
-  return Math.sqrt(Math.max(0, 1 - SHRINK * r * r))
+function heightAt(y) { return curve(HEIGHT, y) }
+function widthR(y) { return curve(WIDTH_R, y) }
+function widthL(y) { return curve(WIDTH_L, y) }
+function wingL(y) { return curve(WING_L, y) }
+function wingR(y) { return curve(WING_R, y) }
+
+// Super-ellipse quadrant: 1 at the base, 0 at the top.
+function shape(s, n) {
+  var c = Math.max(0, Math.min(1, s))
+  return Math.pow(Math.max(0, 1 - Math.pow(c, n)), 1 / n)
 }
 
-// Distance from CENTER to the base outline in each of 360 directions.
-var _radius = null
-function radiusTable() {
-  if (_radius) return _radius
-  var pts = samplePath(OUTLINE, 24)
-  var table = []
-  for (var deg = 0; deg < 360; deg++) {
-    var a = deg * Math.PI / 180
-    var dx = Math.cos(a), dy = Math.sin(a)
-    var best = 0
-    for (var i = 0; i < pts.length; i++) {
-      var p = pts[i], q = pts[(i + 1) % pts.length]
-      // Ray from CENTER against segment p-q.
-      var ex = q[0] - p[0], ey = q[1] - p[1]
-      var den = dx * ey - dy * ex
-      if (Math.abs(den) < 1e-9) continue
-      var wx = p[0] - CENTER.x, wy = p[1] - CENTER.y
-      var t = (wx * ey - wy * ex) / den
-      var u = (wx * dy - wy * dx) / den
-      if (t > 0 && u >= 0 && u <= 1 && t > best) best = t
-    }
-    table.push(best)
-  }
-  _radius = table
-  return table
+function flare(z, size) { return Math.pow(Math.max(0, 1 - z / size), 1.6) }
+
+// The shell's left and right edges at length y and height z.
+function leftX(y, z) {
+  var h = heightAt(y)
+  return CX - widthL(y) * shape(z / Math.max(1e-6, h), ROUND_L) - wingL(y) * flare(z, 11)
+}
+function rightX(y, z) {
+  var h = heightAt(y)
+  return CX + widthR(y) * shape(z / Math.max(1e-6, h), ROUND_R) + wingR(y) * flare(z, 8)
 }
 
-// Height of the shell's surface above (x, y).
+// Height of the top surface above (x, y).
 function surfaceZ(x, y) {
-  var dx = x - CENTER.x, dy = y - CENTER.y
-  var r = Math.sqrt(dx * dx + dy * dy)
-  if (r < 1e-6) return H
-  var deg = Math.round(Math.atan2(dy, dx) * 180 / Math.PI)
-  var R = radiusTable()[((deg % 360) + 360) % 360]
-  var f = R > 0 ? Math.min(1, r / R) : 1
-  var z = H * Math.sqrt(Math.max(0, (1 - f * f) / SHRINK))
-  return Math.min(H, z)
+  var h = heightAt(y)
+  var w = x >= CX ? widthR(y) : widthL(y)
+  var n = x >= CX ? ROUND_R : ROUND_L
+  if (w <= 0) return 0
+  var r = Math.min(1, Math.abs(x - CX) / w)
+  return h * Math.pow(Math.max(0, 1 - Math.pow(r, n)), 1 / n)
 }
 
-// The left wall's x at a given length position and height.
-function wallX(y, z) {
-  var f = sliceFactor(z)
-  var deg = 180
-  // Search the left half for the direction whose boundary point lies at y.
-  var table = radiusTable()
-  var bestX = CENTER.x, bestErr = 1e9
-  for (var d = 95; d <= 265; d++) {
-    var a = d * Math.PI / 180
-    var bx = CENTER.x + Math.cos(a) * table[d] * f
-    var by = CENTER.y + Math.sin(a) * table[d] * f
-    var err = Math.abs(by - y)
-    if (err < bestErr && bx < CENTER.x) { bestErr = err; bestX = bx; deg = d }
-  }
-  return bestX
-}
-
-function lift(points, offset) {
+function drape(points, lift) {
   var out = []
   for (var i = 0; i < points.length; i++)
-    out.push([points[i][0], points[i][1], surfaceZ(points[i][0], points[i][1]) + (offset || 0)])
+    out.push([points[i][0], points[i][1], surfaceZ(points[i][0], points[i][1]) + (lift || 0)])
   return out
+}
+
+function capsule(x0, x1, y0, y1, steps) {
+  var r = (x1 - x0) / 2, cx = (x0 + x1) / 2
+  var pts = []
+  for (var i = 0; i <= steps; i++) { var a = Math.PI + Math.PI * i / steps; pts.push([cx + r * Math.cos(a), y0 + r + r * Math.sin(a)]) }
+  for (var j = 0; j <= steps; j++) { var b = Math.PI * j / steps; pts.push([cx + r * Math.cos(b), y1 - r + r * Math.sin(b)]) }
+  return pts
+}
+
+function across(y0, bow, inset, steps) {
+  var pts = []
+  var xl = CX - widthL(y0) + inset, xr = CX + widthR(y0) - inset
+  for (var i = 0; i <= steps; i++) {
+    var x = xl + (xr - xl) * i / steps
+    var t = (x - CX) / Math.max(1, (xr - xl) / 2)
+    pts.push([x, y0 + bow * (1 - t * t)])
+  }
+  return pts
+}
+
+function segment(x0, y0, x1, y1, steps) {
+  var pts = []
+  for (var i = 0; i <= steps; i++) pts.push([x0 + (x1 - x0) * i / steps, y0 + (y1 - y0) * i / steps])
+  return pts
+}
+
+function edgeKey(y0, y1, inset, depth) {
+  var pts = []
+  var steps = 6
+  for (var i = 0; i <= steps; i++) { var y = y0 + (y1 - y0) * i / steps; pts.push([CX - widthL(y) + inset, y]) }
+  for (var j = steps; j >= 0; j--) { var y2 = y0 + (y1 - y0) * j / steps; pts.push([CX - widthL(y2) + inset + depth, y2]) }
+  return pts
+}
+
+// The y range where the shell is taller than z (it rises to one peak).
+function spanAbove(z) {
+  var first = -1, last = -1
+  for (var y = 0; y <= LENGTH; y += 1) {
+    if (heightAt(y) > z) { if (first < 0) first = y; last = y }
+  }
+  return first < 0 ? null : [first, last]
 }
 
 // Everything the schematic draws, in 3D design units.
 function build() {
-  var base = samplePath(OUTLINE, 10)
   var rings = []
   for (var k = 0; k < LEVELS; k++) {
-    var z = H * k / (LEVELS - 1)
-    var f = sliceFactor(z)
-    var ring = []
-    for (var i = 0; i < base.length; i++)
-      ring.push([CENTER.x + (base[i][0] - CENTER.x) * f, CENTER.y + (base[i][1] - CENTER.y) * f, z])
-    rings.push({ level: k, z: z, points: ring })
+    var z = H * 0.985 * k / (LEVELS - 1)
+    var span = spanAbove(z)
+    if (!span) continue
+    var stations = 40
+    var right = [], left = []
+    for (var s = 0; s <= stations; s++) {
+      var y = span[0] + (span[1] - span[0]) * s / stations
+      right.push([rightX(y, z), y, z])
+      left.push([leftX(y, z), y, z])
+    }
+    left.reverse()
+    rings.push({ level: k, z: z, points: right.concat(left) })
   }
-  var meridians = []
-  var stride = Math.max(1, Math.floor(base.length / MERIDIANS))
-  for (var m = 0; m < base.length; m += stride) {
-    var line = []
-    for (var r = 0; r < rings.length; r++) line.push(rings[r].points[m])
-    meridians.push(line)
+
+  // Cross-section ribs, from the left base over the crown to the right base.
+  var ribs = []
+  var ribYs = [8, 26, 50, 76, 102, 128, 154, 180, 204, 226, 244, 254]
+  for (var r = 0; r < ribYs.length; r++) {
+    var ry = ribYs[r], h = heightAt(ry)
+    var rib = []
+    var steps = 12
+    for (var a = 0; a <= steps; a++) { var za = h * Math.pow(a / steps, 0.75); rib.push([leftX(ry, za), ry, za]) }
+    for (var b = steps - 1; b >= 0; b--) { var zb = h * Math.pow(b / steps, 0.75); rib.push([rightX(ry, zb), ry, zb]) }
+    ribs.push(rib)
   }
-  var features = []
-  for (var j = 0; j < FEATURES.length; j++) {
-    var feat = FEATURES[j]
-    features.push({ id: feat.id, index: feat.index, closed: feat.closed, points: lift(samplePath(feat.d, 8), 0.6) })
-  }
+  // The crown line along the top.
+  var crown = []
+  for (var cy = 0; cy <= LENGTH; cy += 8) crown.push([CX, cy, heightAt(cy) + 0.5])
+  ribs.push(crown)
+
+  var features = [
+    { id: "wheel", index: 2, closed: true, points: drape(capsule(CX - 7, CX + 7, 20, 56, 6), 0.8) },
+    { id: "toggle", index: -1, closed: true, points: drape(capsule(CX - 5, CX + 5, 62, 76, 4), 0.8) },
+    { id: "dpiUp", index: 10, closed: true, points: drape(edgeKey(27, 46, 2, 10), 0.8) },
+    { id: "dpiDown", index: 9, closed: true, points: drape(edgeKey(50, 70, 2, 10), 0.8) },
+    { id: "splitFront", index: -1, closed: false, points: drape(segment(CX, 1, CX, 20, 6), 0.6) },
+    { id: "splitBack", index: -1, closed: false, points: drape(segment(CX, 76, CX, 98, 6), 0.6) },
+    { id: "buttons", index: -1, closed: false, points: drape(across(98, 6, 3, 16), 0.6) },
+    { id: "cover", index: -1, closed: false, points: drape(across(196, -12, 4, 16), 0.6) }
+  ]
+
   var nodes = []
   for (var n = 0; n < TOP_NODES.length; n++) {
     var tn = TOP_NODES[n]
-    nodes.push({ index: tn.index, point: [tn.x, tn.y, surfaceZ(tn.x, tn.y) + 1] })
+    var nx = tn.edge !== undefined ? CX - widthL(tn.y) + tn.edge : CX + tn.dx
+    nodes.push({ index: tn.index, point: [nx, tn.y, surfaceZ(nx, tn.y) + 1.2] })
   }
+
   var keys = []
-  for (var s = 0; s < SIDE_KEYS.length; s++) {
-    var key = SIDE_KEYS[s]
+  for (var q = 0; q < SIDE_KEYS.length; q++) {
+    var key = SIDE_KEYS[q]
     var y0 = key.y - KEY_LENGTH / 2, y1 = key.y + KEY_LENGTH / 2
-    var z0 = key.z - KEY_HEIGHT / 2, z1 = key.z + KEY_HEIGHT / 2
+    // Keep the keycap below the top edge where the shell is lower.
+    var z1 = Math.min(key.z + KEY_HEIGHT / 2, Math.min(heightAt(y0), heightAt(y1)) - 4)
+    var z0 = z1 - KEY_HEIGHT
     var corners = [
-      [wallX(y0, z0) - 1.2, y0, z0], [wallX(y1, z0) - 1.2, y1, z0],
-      [wallX(y1, z1) - 1.2, y1, z1], [wallX(y0, z1) - 1.2, y0, z1]
+      [leftX(y0, z0) - 1.5, y0, z0], [leftX(y1, z0) - 1.5, y1, z0],
+      [leftX(y1, z1) - 1.5, y1, z1], [leftX(y0, z1) - 1.5, y0, z1]
     ]
-    var cx = 0, cy = 0, cz = 0
-    for (var c = 0; c < 4; c++) { cx += corners[c][0] / 4; cy += corners[c][1] / 4; cz += corners[c][2] / 4 }
-    keys.push({ index: key.index, corners: corners, center: [cx, cy, cz] })
+    var cx = 0, czz = 0
+    for (var c = 0; c < 4; c++) { cx += corners[c][0] / 4; czz += corners[c][2] / 4 }
+    keys.push({ index: key.index, corners: corners, center: [cx, key.y, czz] })
   }
-  return { rings: rings, meridians: meridians, features: features, nodes: nodes, keys: keys }
+  return { rings: rings, meridians: ribs, features: features, nodes: nodes, keys: keys }
 }
 
 // A camera turned `yaw` degrees about the shell's long axis (0 = top view,
@@ -212,8 +240,8 @@ function camera(yaw, pitch, unit, pivotX, pivotY, distance) {
 
 // [screen x, screen y, depth toward the viewer in pixels].
 function project(p, cam) {
-  var X = (p[0] - 100) * cam.unit
-  var Y = (p[1] - 130) * cam.unit
+  var X = (p[0] - MODEL_X) * cam.unit
+  var Y = (p[1] - LENGTH / 2) * cam.unit
   var Z = (p[2] - H / 2) * cam.unit
   var x1 = X * cam.cy + Z * cam.sy
   var z1 = -X * cam.sy + Z * cam.cy
